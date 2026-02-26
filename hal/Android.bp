@@ -20,7 +20,7 @@ rust_defaults {
     edition: "2021",
     lints: "android",
     rustlibs: [
-        "android.hardware.weaver-V2-rust",
+        "android.hardware.weaver-V3-rust",
         "libbinder_rs",
         "libciborium",
         "libciborium_io",
