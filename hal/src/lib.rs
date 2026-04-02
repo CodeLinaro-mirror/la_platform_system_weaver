@@ -51,7 +51,7 @@ impl<T: SerializedChannel + 'static> WeaverService<T> {
 }
 
 impl<T: SerializedChannel> ChannelHalService<T> for WeaverService<T> {
-    fn channel(&self) -> MutexGuard<T> {
+    fn channel(&self) -> MutexGuard<'_, T> {
         self.channel.lock().unwrap()
     }
 }
