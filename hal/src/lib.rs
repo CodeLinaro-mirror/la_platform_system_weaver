@@ -28,7 +28,7 @@ use android_hardware_weaver::aidl::android::hardware::weaver::{
     WeaverReadStatus::WeaverReadStatus,
 };
 use hal_hal::channel::{ChannelHalService, SerializedChannel};
-use log::warn;
+use log::{error, info, warn};
 use std::sync::{Arc, Mutex, MutexGuard};
 use weaver_wire as wire;
 use wire::{PerformOpReq, PerformOpResponse, PerformOpRsp, SlotKey, SlotValue};
@@ -63,7 +63,7 @@ impl<T: SerializedChannel + Send> binder::Interface for WeaverService<T> {}
 /// the return values extracted.
 impl<T: SerializedChannel> IWeaver for WeaverService<T> {
     fn getConfig(&self) -> binder::Result<WeaverConfig> {
-        const OP: &str = "getConfig";
+        const OP: &str = "get_config";
         let req = PerformOpReq::GetConfig(wire::GetConfigRequest {});
         match self.execute_req(req)? {
             PerformOpResponse::Ok(PerformOpRsp::GetConfig(rsp)) => Ok(WeaverConfig {
@@ -71,12 +71,13 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
                 keySize: rsp.key_size,
                 valueSize: rsp.value_size,
             }),
-            PerformOpResponse::Err => Err(weaver_err_to_binder(OP)),
-            _ => Err(binder::Status::new_exception(binder::ExceptionCode::ILLEGAL_STATE, None)),
+            PerformOpResponse::Err => Err(status_failed_binder_status(OP)),
+            _ => Err(illegal_state_binder_status(OP)),
         }
     }
 
     fn read(&self, slot_id: i32, key: &[u8]) -> binder::Result<WeaverReadResponse> {
+        const OP: &str = "read";
         let req = PerformOpReq::Read(wire::ReadRequest { slot_id, key: SlotKey(key.to_vec()) });
         match self.execute_req(req)? {
             PerformOpResponse::Ok(PerformOpRsp::Read(rsp)) => Ok(WeaverReadResponse {
@@ -84,24 +85,31 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
                 timeout: 0,
                 value: rsp.value.0.clone(),
             }),
-            PerformOpResponse::Ok(_) => {
-                Err(binder::Status::new_exception(binder::ExceptionCode::ILLEGAL_STATE, None))
+            PerformOpResponse::Ok(_) => Err(illegal_state_binder_status(OP)),
+            PerformOpResponse::Throttle(timeout) => {
+                info!("{OP} failed: retry-in-{timeout}-ms");
+                Ok(WeaverReadResponse {
+                    status: WeaverReadStatus::THROTTLE,
+                    timeout,
+                    value: Vec::new(),
+                })
             }
-            PerformOpResponse::Throttle(timeout) => Ok(WeaverReadResponse {
-                status: WeaverReadStatus::THROTTLE,
-                timeout,
-                value: Vec::new(),
-            }),
-            PerformOpResponse::IncorrectKey(timeout) => Ok(WeaverReadResponse {
-                status: WeaverReadStatus::INCORRECT_KEY,
-                timeout,
-                value: Vec::new(),
-            }),
-            PerformOpResponse::Err => Ok(WeaverReadResponse {
-                status: WeaverReadStatus::FAILED,
-                timeout: 0,
-                value: Vec::new(),
-            }),
+            PerformOpResponse::IncorrectKey(timeout) => {
+                info!("{OP} failed: incorrect key, retry-in-{timeout} ms");
+                Ok(WeaverReadResponse {
+                    status: WeaverReadStatus::INCORRECT_KEY,
+                    timeout,
+                    value: Vec::new(),
+                })
+            }
+            PerformOpResponse::Err => {
+                error!("{OP} failed");
+                Ok(WeaverReadResponse {
+                    status: WeaverReadStatus::FAILED,
+                    timeout: 0,
+                    value: Vec::new(),
+                })
+            }
         }
     }
 
@@ -114,14 +122,18 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
         });
         match self.execute_req(req)? {
             PerformOpResponse::Ok(PerformOpRsp::Write(_rsp)) => Ok(()),
-            PerformOpResponse::Err => Err(weaver_err_to_binder(OP)),
-            _ => Err(binder::Status::new_exception(binder::ExceptionCode::ILLEGAL_STATE, None)),
+            PerformOpResponse::Err => Err(status_failed_binder_status(OP)),
+            _ => Err(illegal_state_binder_status(OP)),
         }
     }
 }
 
-/// Convert a Weaver error code into a binder error.
-pub fn weaver_err_to_binder(op: &str) -> binder::Status {
-    warn!("{op} failed: {STATUS_FAILED}");
+fn illegal_state_binder_status(op: &str) -> binder::Status {
+    error!("{op} failed: illegal state");
+    binder::Status::new_exception(binder::ExceptionCode::ILLEGAL_STATE, None)
+}
+
+fn status_failed_binder_status(op: &str) -> binder::Status {
+    warn!("{op} failed: status failed");
     binder::Status::new_service_specific_error(STATUS_FAILED, None)
 }
