@@ -29,6 +29,7 @@ use android_hardware_weaver::aidl::android::hardware::weaver::{
 };
 use hal_hal::channel::{ChannelHalService, SerializedChannel};
 use log::{error, info, warn};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use weaver_wire as wire;
 use wire::{PerformOpReq, PerformOpResponse, PerformOpRsp, SlotKey, SlotValue};
@@ -37,12 +38,13 @@ use wire::{PerformOpReq, PerformOpResponse, PerformOpRsp, SlotKey, SlotValue};
 /// in a secure environment via a communication channel.
 pub struct WeaverService<T: SerializedChannel + 'static> {
     channel: Arc<Mutex<T>>,
+    warm_up_unsupported: AtomicBool,
 }
 
 impl<T: SerializedChannel + 'static> WeaverService<T> {
     /// Construct a new instance that uses the provided channel.
     pub fn new(channel: Arc<Mutex<T>>) -> Self {
-        Self { channel }
+        Self { channel, warm_up_unsupported: AtomicBool::new(false) }
     }
     /// Create a new instance wrapped in a proxy object.
     pub fn new_as_binder(channel: Arc<Mutex<T>>) -> binder::Strong<dyn IWeaver> {
@@ -72,7 +74,7 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
                 valueSize: rsp.value_size,
             }),
             PerformOpResponse::Err => Err(status_failed_binder_status(OP)),
-            _ => Err(illegal_state_binder_status(OP)),
+            _ => Err(exception_binder_status(OP, binder::ExceptionCode::ILLEGAL_STATE)),
         }
     }
 
@@ -85,7 +87,9 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
                 timeout: 0,
                 value: rsp.value.0.clone(),
             }),
-            PerformOpResponse::Ok(_) => Err(illegal_state_binder_status(OP)),
+            PerformOpResponse::Ok(_) => {
+                Err(exception_binder_status(OP, binder::ExceptionCode::ILLEGAL_STATE))
+            }
             PerformOpResponse::Throttle(timeout) => {
                 info!("{OP} failed: retry-in-{timeout}-ms");
                 Ok(WeaverReadResponse {
@@ -110,6 +114,7 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
                     value: Vec::new(),
                 })
             }
+            _ => Err(exception_binder_status(OP, binder::ExceptionCode::ILLEGAL_STATE)),
         }
     }
 
@@ -123,14 +128,51 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
         match self.execute_req(req)? {
             PerformOpResponse::Ok(PerformOpRsp::Write(_rsp)) => Ok(()),
             PerformOpResponse::Err => Err(status_failed_binder_status(OP)),
-            _ => Err(illegal_state_binder_status(OP)),
+            _ => Err(exception_binder_status(OP, binder::ExceptionCode::ILLEGAL_STATE)),
+        }
+    }
+
+    fn warmUp(&self) -> binder::Result<()> {
+        const OP: &str = "warmUp";
+        if self.warm_up_unsupported.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let req = PerformOpReq::WarmUp(wire::WarmUpRequest {});
+        match self.execute_req(req)? {
+            PerformOpResponse::Ok(PerformOpRsp::WarmUp(_rsp)) => Ok(()),
+            PerformOpResponse::UnsupportedOperation => {
+                info!("{OP}: unsupported on TA");
+                // Since the TA does not support warmUp, save this information in
+                // `warm_up_unsupported` by setting it to true. Future calls to warmUp then will
+                // return from the HAL without needing to make a round-trip to the TA.
+                self.warm_up_unsupported.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            PerformOpResponse::Err => Err(status_failed_binder_status(OP)),
+            _ => Err(exception_binder_status(OP, binder::ExceptionCode::ILLEGAL_STATE)),
+        }
+    }
+
+    fn getTimeout(&self, slot_id: i32) -> binder::Result<i64> {
+        const OP: &str = "getTimeout";
+        let req = PerformOpReq::GetTimeout(wire::GetTimeoutRequest { slot_id });
+        match self.execute_req(req)? {
+            PerformOpResponse::Ok(PerformOpRsp::GetTimeout(rsp)) => Ok(rsp.timeout),
+            PerformOpResponse::IllegalArgument => {
+                Err(exception_binder_status(OP, binder::ExceptionCode::ILLEGAL_ARGUMENT))
+            }
+            PerformOpResponse::UnsupportedOperation => {
+                Err(exception_binder_status(OP, binder::ExceptionCode::UNSUPPORTED_OPERATION))
+            }
+            PerformOpResponse::Err => Err(status_failed_binder_status(OP)),
+            _ => Err(exception_binder_status(OP, binder::ExceptionCode::ILLEGAL_STATE)),
         }
     }
 }
 
-fn illegal_state_binder_status(op: &str) -> binder::Status {
-    error!("{op} failed: illegal state");
-    binder::Status::new_exception(binder::ExceptionCode::ILLEGAL_STATE, None)
+fn exception_binder_status(op: &str, ec: binder::ExceptionCode) -> binder::Status {
+    error!("{op} failed: {ec:?}");
+    binder::Status::new_exception(ec, None)
 }
 
 fn status_failed_binder_status(op: &str) -> binder::Status {

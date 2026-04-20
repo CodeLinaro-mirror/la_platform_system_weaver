@@ -23,8 +23,8 @@ use hal_wire_derive::AsCborValue;
 use log::{error, info, trace, warn};
 use weaver_wire as wire;
 use wire::{
-    GetConfigResponse, PerformOpReq, PerformOpResponse, PerformOpRsp, ReadResponse, SlotKey,
-    SlotValue, WeaverOperation, WriteResponse,
+    GetConfigResponse, GetTimeoutResponse, PerformOpReq, PerformOpResponse, PerformOpRsp,
+    ReadResponse, SlotKey, SlotValue, WarmUpResponse, WeaverOperation, WriteResponse,
 };
 
 pub mod traits;
@@ -39,11 +39,13 @@ pub enum Error {
     /// File not found.
     FileNotFound,
     /// Provided argument(s) are invalid.
-    InvalidArgument,
+    IllegalArgument,
     /// Incorrect key provided. Next attempt can be made after the given number of milliseconds.
     IncorrectKey(i64),
     /// Operation cannot be performed until given number of milliseconds have passed.
     Throttle(i64),
+    /// Operation is unsupported.
+    UnsupportedOperation,
 }
 
 impl From<alloc::collections::TryReserveError> for Error {
@@ -167,6 +169,16 @@ impl WeaverTa {
                 Ok(_) => PerformOpResponse::Ok(PerformOpRsp::Write(WriteResponse {})),
                 Err(e) => error_rsp(req_code, e),
             },
+            PerformOpReq::WarmUp(_) => match self.warm_up() {
+                Ok(_) => PerformOpResponse::Ok(PerformOpRsp::WarmUp(WarmUpResponse {})),
+                Err(e) => error_rsp(req_code, e),
+            },
+            PerformOpReq::GetTimeout(req) => match self.get_timeout(req.slot_id) {
+                Ok(timeout) => {
+                    PerformOpResponse::Ok(PerformOpRsp::GetTimeout(GetTimeoutResponse { timeout }))
+                }
+                Err(e) => error_rsp(req_code, e),
+            },
         }
     }
 
@@ -221,6 +233,19 @@ impl WeaverTa {
         self.imp.storage.write_slot(slot_id, &slot)
     }
 
+    fn warm_up(&mut self) -> Result<(), Error> {
+        info!("warm up");
+        self.imp.warm_up.warm_up()
+    }
+
+    fn get_timeout(&mut self, slot_id: i32) -> Result<i64, Error> {
+        info!("get timeout for slot {slot_id}");
+        self.verify_slot_id(slot_id)?;
+        let slot = self.imp.storage.read_slot(slot_id)?;
+        let now = self.imp.clock.now();
+        Ok(self.throttle_time_remaining(slot_id, &slot, now).unwrap_or(0))
+    }
+
     /// Returns the remaining milliseconds before the throttle period ends.
     fn throttle_time_remaining(
         &mut self,
@@ -256,7 +281,7 @@ impl WeaverTa {
             Ok(())
         } else {
             error!("slot id {slot_id} is out of range: [0, {})", self.num_slots);
-            Err(Error::InvalidArgument)
+            Err(Error::IllegalArgument)
         }
     }
 
@@ -270,7 +295,7 @@ impl WeaverTa {
                 slot_key.len(),
                 self.key_size
             );
-            Err(Error::InvalidArgument)
+            Err(Error::IllegalArgument)
         }
     }
 
@@ -284,7 +309,7 @@ impl WeaverTa {
                 slot_value.len(),
                 self.value_size
             );
-            Err(Error::InvalidArgument)
+            Err(Error::IllegalArgument)
         }
     }
 }
@@ -294,6 +319,8 @@ fn error_rsp(op: WeaverOperation, err: Error) -> PerformOpResponse {
     match err {
         Error::Throttle(timeout) => PerformOpResponse::Throttle(timeout),
         Error::IncorrectKey(timeout) => PerformOpResponse::IncorrectKey(timeout),
+        Error::IllegalArgument => PerformOpResponse::IllegalArgument,
+        Error::UnsupportedOperation => PerformOpResponse::UnsupportedOperation,
         _ => PerformOpResponse::Err,
     }
 }

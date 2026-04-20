@@ -30,6 +30,28 @@ pub struct Implementation {
     pub compare: Box<dyn ConstTimeEq>,
     /// Trait for persistent slot storage.
     pub storage: Box<dyn SlotStorage>,
+    /// Trait for warm-up operations.
+    pub warm_up: Box<dyn WarmUp>,
+}
+
+/// Abstraction of the device-specific functionality for warm-up.
+pub trait WarmUp {
+    /// Performs any necessary warm-up operations. See IWeaver#warmUp.
+    /// warm_up should be asynchronous, returning as soon as the warm-up operations have been
+    /// initiated, even if they have not yet completed.
+    /// warm_up is relevant only for implementations that run in dedicated hardware.
+    /// Iff the TA does not support warm-up operations, it should return
+    /// `Err(Error::UnsupportedOperation)`.
+    fn warm_up(&mut self) -> Result<(), Error>;
+}
+
+/// A no-op `WarmUp` implementation.
+pub struct NoopWarmUp {}
+
+impl WarmUp for NoopWarmUp {
+    fn warm_up(&mut self) -> Result<(), Error> {
+        Err(Error::UnsupportedOperation)
+    }
 }
 
 /// Abstraction of the device-specific functionality for storing slots.

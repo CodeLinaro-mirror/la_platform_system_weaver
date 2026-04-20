@@ -39,13 +39,18 @@ use hal_wire::{declare_req_rsp_enums, AsCborValue, CborError};
 use hal_wire_derive::AsCborValue;
 use zeroize::ZeroizeOnDrop;
 
-/// Error codes defined in the Weaver HAL.
-#[derive(Debug, N, AsCborValue)]
+/// Error codes. These include error codes defined in the Weaver HAL as well as Binder status codes.
+#[derive(Copy, Clone, Debug, N, AsCborValue)]
+#[repr(i32)]
 pub enum ApiStatus {
     Ok = 0,
     Failed = 1,
     IncorrectKey = 2,
     Throttle = 3,
+    // The discriminants for the following values match the Binder status codes defined in
+    // `binder/Status.h`.
+    IllegalArgument = -3,
+    UnsupportedOperation = -7,
 }
 
 /// A slot key.
@@ -125,6 +130,22 @@ pub struct WriteRequest {
 #[derive(AsCborValue)]
 pub struct WriteResponse {}
 
+#[derive(AsCborValue)]
+pub struct WarmUpRequest {}
+
+#[derive(AsCborValue)]
+pub struct WarmUpResponse {}
+
+#[derive(AsCborValue)]
+pub struct GetTimeoutRequest {
+    pub slot_id: i32,
+}
+
+#[derive(AsCborValue)]
+pub struct GetTimeoutResponse {
+    pub timeout: i64,
+}
+
 // Possible operation requests, as:
 // - an enum value with an explicit numeric value
 // - a request enum which has an operation code associated to each variant
@@ -133,6 +154,8 @@ declare_req_rsp_enums! { WeaverOperation  => (PerformOpReq, PerformOpRsp) {
     GetConfig = 0x01 => (GetConfigRequest, GetConfigResponse),
     Read = 0x02 => (ReadRequest, ReadResponse),
     Write = 0x03 => (WriteRequest, WriteResponse),
+    WarmUp = 0x04 => (WarmUpRequest, WarmUpResponse),
+    GetTimeout = 0x05 => (GetTimeoutRequest, GetTimeoutResponse),
 } }
 
 /// Outer response message type that allows for failure.
@@ -146,6 +169,12 @@ pub enum PerformOpResponse {
     /// read the slot can be made after the given number of milliseconds (equivalent to
     /// [`ApiStatus::IncorrectKey`]).
     IncorrectKey(i64),
+    /// A response indicating that the request failed due to an illegal argument (equivalent to
+    /// [`ApiStatus::IllegalArgument`]).
+    IllegalArgument,
+    /// A response indicating that the request failed due to an unsupported operation (equivalent to
+    /// [`ApiStatus::UnsupportedOperation`]).
+    UnsupportedOperation,
     /// An error response (equivalent to [`ApiStatus::Failed`]).
     Err,
 }
@@ -172,6 +201,8 @@ impl AsCborValue for PerformOpResponse {
                 let timeout = i64::from_cbor_value(value)?;
                 Ok(Self::IncorrectKey(timeout))
             }
+            ApiStatus::IllegalArgument => Ok(Self::IllegalArgument),
+            ApiStatus::UnsupportedOperation => Ok(Self::UnsupportedOperation),
             ApiStatus::Failed => Ok(Self::Err),
         }
     }
@@ -180,6 +211,8 @@ impl AsCborValue for PerformOpResponse {
             Self::Ok(rsp) => (ApiStatus::Ok, rsp.to_cbor_value()?),
             Self::Throttle(timeout) => (ApiStatus::Throttle, timeout.to_cbor_value()?),
             Self::IncorrectKey(timeout) => (ApiStatus::IncorrectKey, timeout.to_cbor_value()?),
+            Self::IllegalArgument => (ApiStatus::IllegalArgument, Value::Null),
+            Self::UnsupportedOperation => (ApiStatus::UnsupportedOperation, Value::Null),
             Self::Err => (ApiStatus::Failed, Value::Null),
         };
         Ok(Value::Array(vec![code.to_cbor_value()?, value]))
@@ -193,6 +226,8 @@ impl PerformOpResponse {
             Self::Ok(_) => ApiStatus::Ok,
             Self::Throttle(_) => ApiStatus::Throttle,
             Self::IncorrectKey(_) => ApiStatus::IncorrectKey,
+            Self::IllegalArgument => ApiStatus::IllegalArgument,
+            Self::UnsupportedOperation => ApiStatus::UnsupportedOperation,
             Self::Err => ApiStatus::Failed,
         }
     }
