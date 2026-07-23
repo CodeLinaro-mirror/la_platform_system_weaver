@@ -106,7 +106,7 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
                     value: Vec::new(),
                 })
             }
-            PerformOpResponse::Err => {
+            PerformOpResponse::Err | PerformOpResponse::IllegalArgument => {
                 error!("{OP} failed");
                 Ok(WeaverReadResponse {
                     status: WeaverReadStatus::FAILED,
@@ -127,7 +127,9 @@ impl<T: SerializedChannel> IWeaver for WeaverService<T> {
         });
         match self.execute_req(req)? {
             PerformOpResponse::Ok(PerformOpRsp::Write(_rsp)) => Ok(()),
-            PerformOpResponse::Err => Err(status_failed_binder_status(OP)),
+            PerformOpResponse::Err | PerformOpResponse::IllegalArgument => {
+                Err(status_failed_binder_status(OP))
+            }
             _ => Err(exception_binder_status(OP, binder::ExceptionCode::ILLEGAL_STATE)),
         }
     }
